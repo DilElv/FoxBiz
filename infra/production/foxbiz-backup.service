@@ -1,0 +1,12 @@
+[Unit]
+Description=FoxBiz automated production database backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/foxbiz/foxbiz-backup.sh
+# Run as root to write into /var/backups/foxbiz; pg_dump runs as postgres user inside.
+User=root
+ProtectSystem=strict
+ReadWritePaths=/var/backups/foxbiz
+PrivateTmp=true

@@ -1,0 +1,6 @@
+[Unit]
+Description=FoxBiz production health check
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/foxbiz/foxbiz-healthcheck.sh
