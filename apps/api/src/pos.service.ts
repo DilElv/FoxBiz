@@ -32,7 +32,15 @@ export class PosService {
     });
     const subtotal = items.reduce((sum, item) => sum.add(item.lineTotal), new Prisma.Decimal(0));
     if (subtotal.gt(limit)) throw new BadRequestException('Nilai transaksi terlalu besar.');
-    return { items, subtotal, discount: '0', tax: '0', total: subtotal };
+    const discount = new Prisma.Decimal(dto.discount ?? '0').toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const tax = new Prisma.Decimal(dto.tax ?? '0').toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (discount.lt(0)) throw new BadRequestException('Diskon tidak boleh negatif.');
+    if (tax.lt(0)) throw new BadRequestException('Pajak tidak boleh negatif.');
+    if (discount.gt(subtotal)) throw new BadRequestException('Diskon tidak boleh melebihi subtotal.');
+    const total = subtotal.sub(discount).add(tax).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (total.lt(0)) throw new BadRequestException('Total tidak boleh negatif.');
+    if (total.gt(limit)) throw new BadRequestException('Nilai transaksi terlalu besar.');
+    return { items, subtotal, discount, tax, total };
   }
   async products(user: AuthenticatedUser, outletId: string, search = '', page?: string, categoryId?: string) {
     await this.outlet(user, outletId);
@@ -61,7 +69,7 @@ export class PosService {
     if (dto.method === 'edc' && (!dto.manualConfirmed || !user.permissions.includes('pos.edc.confirm'))) throw new ForbiddenException('EDC membutuhkan izin dan konfirmasi manual setelah terminal menyatakan berhasil.');
     if (dto.method === 'cash' && dto.manualConfirmed) throw new BadRequestException('Konfirmasi EDC tidak berlaku untuk tunai.');
     if (dto.holdId && !user.permissions.includes('pos.hold')) throw new ForbiddenException('Melanjutkan hold membutuhkan izin hold.');
-    const normalized = { outletId: dto.outletId, items: [...dto.items].sort((a, b) => a.productId.localeCompare(b.productId)).map((item) => ({ productId: item.productId, quantity: new Prisma.Decimal(item.quantity).toString(), expectedPrice: new Prisma.Decimal(item.expectedPrice).toString() })), method: dto.method, tendered: new Prisma.Decimal(dto.tendered).toString(), manualConfirmed: dto.manualConfirmed, holdId: dto.holdId ?? null, holdVersion: dto.holdVersion ?? null, ...(dto.customerId ? { customerId: dto.customerId } : {}) };
+    const normalized = { outletId: dto.outletId, items: [...dto.items].sort((a, b) => a.productId.localeCompare(b.productId)).map((item) => ({ productId: item.productId, quantity: new Prisma.Decimal(item.quantity).toString(), expectedPrice: new Prisma.Decimal(item.expectedPrice).toString() })), discount: new Prisma.Decimal(dto.discount ?? '0').toString(), tax: new Prisma.Decimal(dto.tax ?? '0').toString(), method: dto.method, tendered: new Prisma.Decimal(dto.tendered).toString(), manualConfirmed: dto.manualConfirmed, holdId: dto.holdId ?? null, holdVersion: dto.holdVersion ?? null, ...(dto.customerId ? { customerId: dto.customerId } : {}) };
     const requestHash = createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
     return domainWrite(() => this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${user.tenantId + dto.idempotencyKey}, 0))::text`;
@@ -93,7 +101,7 @@ export class PosService {
       const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: user.tenantId } });
       const cashier = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
       const id = randomUUID(), now = new Date();
-      const sale = await tx.sale.create({ data: { id, tenantId: user.tenantId, outletId: outlet.id, cashierId: user.id, customerId: dto.customerId ?? null, receiptNo: `FB-${now.toISOString().slice(0, 10).replaceAll('-', '')}-${id.toUpperCase()}`, idempotencyKey: dto.idempotencyKey, requestHash, subtotal: quote.subtotal, total: quote.total,
+      const sale = await tx.sale.create({ data: { id, tenantId: user.tenantId, outletId: outlet.id, cashierId: user.id, customerId: dto.customerId ?? null, receiptNo: `FB-${now.toISOString().slice(0, 10).replaceAll('-', '')}-${id.toUpperCase()}`, idempotencyKey: dto.idempotencyKey, requestHash, subtotal: quote.subtotal, discount: quote.discount, tax: quote.tax, total: quote.total,
         receiptSnapshot: { business: tenant.name, outlet: outlet.name, address: outlet.address || tenant.address, timezone: tenant.timezone, currency: tenant.currency, cashier: cashier.name, ...(customer ? { customer: { name: customer.name } } : {}) },
         items: { create: quote.items.map((item) => ({ productId: item.productId, name: item.name, sku: item.sku, unit: item.unit, quantity: item.quantity, unitPrice: item.unitPrice, lineTotal: item.lineTotal })) },
         payment: { create: { method: dto.method, status: dto.method === 'edc' ? 'manually_confirmed' : 'received', amount: quote.total, tendered, change: tendered.sub(quote.total), confirmedAt: now, manualConfirmedBy: dto.method === 'edc' ? user.id : null } },

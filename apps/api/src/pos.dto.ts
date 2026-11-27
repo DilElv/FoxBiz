@@ -9,6 +9,10 @@ export class CartItemDto {
 export class CartDto {
   @IsUUID() outletId!: string;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => CartItemDto) items!: CartItemDto[];
+  /** Optional discount amount (Rp), cannot exceed subtotal. */
+  @IsOptional() @IsString() @Matches(/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/) discount?: string;
+  /** Optional tax amount (Rp). */
+  @IsOptional() @IsString() @Matches(/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/) tax?: string;
 }
 export class CheckoutDto extends CartDto {
   @IsUUID('4') idempotencyKey!: string;

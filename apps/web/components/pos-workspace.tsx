@@ -13,9 +13,10 @@ type Customer = { id: string; name: string; phone: string };
 type CartItem = { productId: string; name: string; quantity: string; expectedPrice: string };
 type Quote = { items: { productId: string; name: string; sku: string; unit: string; quantity: string; unitPrice: string; lineTotal: string; available: string; priceChanged: boolean }[]; subtotal: string; discount: string; tax: string; total: string };
 type Hold = { id: string; label: string; version: number; createdAt: string; customer: Customer | null };
-type Checkout = { outletId: string; items: { productId: string; quantity: string; expectedPrice: string }[]; idempotencyKey: string; method: string; tendered: string; manualConfirmed: boolean; holdId?: string; holdVersion?: number; customerId?: string };
+type Checkout = { outletId: string; items: { productId: string; quantity: string; expectedPrice: string }[]; discount?: string; tax?: string; idempotencyKey: string; method: string; tendered: string; manualConfirmed: boolean; holdId?: string; holdVersion?: number; customerId?: string };
 type Sale = { id: string; receiptNo: string; createdAt: string; total: string; subtotal: string; discount: string; tax: string; receiptSnapshot: { business: string; outlet: string; address: string; cashier: string; timezone: string; customer?: { name: string } }; items: Quote['items']; payment: { method: string; status: string; tendered: string; change: string } };
 const money = (value: string) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 2 }).format(Number(value));
+const normalizeMoney = (value: string) => { const n = Number(value); return Number.isFinite(n) && n > 0 ? String(Math.round((n + Number.EPSILON) * 100) / 100) : '0'; };
 const incrementQuantity = (value: string) => { const [whole, fraction = ''] = value.split('.'); return `${Number(whole || 0) + 1}${fraction ? `.${fraction}` : ''}`; };
 
 export function PosWorkspace() { return <AppShell><OutletPos/></AppShell>; }
@@ -29,6 +30,7 @@ function Pos() {
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(''), [message, setMessage] = useState(''), [revision, setRevision] = useState(0);
   const [payOpen, setPayOpen] = useState(false), [holdOpen, setHoldOpen] = useState(false), [historyOpen, setHistoryOpen] = useState(false), [history, setHistory] = useState<Sale[]>([]), [historyPage, setHistoryPage] = useState(1), [historyTotal, setHistoryTotal] = useState(0);
   const [method, setMethod] = useState('cash'), [tendered, setTendered] = useState(''), [confirmed, setConfirmed] = useState(false), [holdLabel, setHoldLabel] = useState('');
+  const [discountInput, setDiscountInput] = useState('0'), [taxInput, setTaxInput] = useState('0');
   const [pending, setPending] = useState<Checkout | null>(null), [recoveryLoaded, setRecoveryLoaded] = useState(false), [receipt, setReceipt] = useState<Sale | null>(null), [reprint, setReprint] = useState(false);
   const actionLock = useRef(false);
   const recoveryKey = `foxbiz-checkout:${user.id}:${outletId}`;
@@ -79,12 +81,12 @@ function Pos() {
     try { await work(); } catch (err) { setError((err as Error).message); } finally { setBusy(false); actionLock.current = false; }
   }
   function complete(sale: Sale) {
-    sessionStorage.removeItem(recoveryKey); sessionStorage.removeItem(customerKey); setPending(null); setReceipt(sale); setReprint(false); setCart([]); setQuote(null); setActiveHold(null); setPayOpen(false); setConfirmed(false); setTendered(''); setCustomer(null); setMessage('Penjualan berhasil dicatat.'); setRevision((value) => value + 1);
+    sessionStorage.removeItem(recoveryKey); sessionStorage.removeItem(customerKey); setPending(null); setReceipt(sale); setReprint(false); setCart([]); setQuote(null); setActiveHold(null); setPayOpen(false); setConfirmed(false); setTendered(''); setDiscountInput('0'); setTaxInput('0'); setCustomer(null); setMessage('Penjualan berhasil dicatat.'); setRevision((value) => value + 1);
   }
   async function review() {
     await action(async () => {
       const data = await api<Quote>('pos/quote', { method: 'POST', body: cartBody() });
-      setQuote(data); setConfirmed(false); setMethod('cash'); setTendered(''); setPayOpen(true);
+      setQuote(data); setConfirmed(false); setMethod('cash'); setTendered(''); setDiscountInput('0'); setTaxInput('0'); setPayOpen(true);
       if (data.items.some((item) => item.priceChanged)) setMessage('Harga berubah. Harga terbaru sudah ditampilkan; tinjau total sebelum membayar.');
       setCart(data.items.map((item) => ({ productId: item.productId, name: item.name, quantity: item.quantity, expectedPrice: item.unitPrice })));
     });
@@ -92,7 +94,9 @@ function Pos() {
   async function pay() {
     if (!quote) return;
     await action(async () => {
-      const payload: Checkout = { ...cartBody(), idempotencyKey: crypto.randomUUID(), method, tendered: method === 'edc' ? quote.total : tendered, manualConfirmed: method === 'edc' && confirmed, ...(activeHold ? { holdId: activeHold.id, holdVersion: activeHold.version } : {}), ...(customer ? { customerId: customer.id } : {}) };
+      const discount = normalizeMoney(discountInput), tax = normalizeMoney(taxInput);
+    const fresh = await api<Quote>('pos/quote', { method: 'POST', body: { ...cartBody(), discount, tax } }); setQuote(fresh);
+    const payload: Checkout = { ...cartBody(), discount, tax, idempotencyKey: crypto.randomUUID(), method, tendered: method === 'edc' ? fresh.total : tendered, manualConfirmed: method === 'edc' && confirmed, ...(activeHold ? { holdId: activeHold.id, holdVersion: activeHold.version } : {}), ...(customer ? { customerId: customer.id } : {}) };
       // Persist BEFORE sending; an unknown outcome always keeps the same immutable payload/key.
       sessionStorage.setItem(recoveryKey, JSON.stringify(payload)); setPending(payload);
       try { complete(await api<Sale>('sales', { method: 'POST', body: payload })); }
@@ -141,6 +145,8 @@ function Pos() {
   const cartCount = cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const cartSubtotal = cart.reduce((sum, item) => sum + Math.round((Number(item.quantity) || 0) * Number(item.expectedPrice) * 100) / 100, 0);
   const invalidCart = cart.some((item) => !/^\d+(\.\d{1,3})?$/.test(item.quantity) || Number(item.quantity) <= 0);
+  const paySubtotal = Number(quote?.subtotal ?? 0);
+  const payTotal = Math.max(0, Math.round((paySubtotal - Number(normalizeMoney(discountInput)) + Number(normalizeMoney(taxInput)) + Number.EPSILON) * 100) / 100);
   function addProduct(product: Product) {
     const existing = cart.find((item) => item.productId === product.id);
     editCart(existing ? cart.map((item) => item.productId === product.id ? { ...item, quantity: incrementQuantity(item.quantity) } : item) : [...cart, { productId: product.id, name: product.name, quantity: '1', expectedPrice: product.sellingPrice }]);
@@ -178,9 +184,9 @@ function Pos() {
       <div className="flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={() => { clearCustomer(); setCustomerOpen(false); }}>Checkout tanpa pelanggan</Button><Button type="button" variant="ghost" onClick={() => setCustomerOpen(false)}>Tutup</Button></div>
     </Modal>
     <Modal open={payOpen && !pending} onOpenChange={(open) => { if (!busy) { setPayOpen(open); setConfirmed(false); } }} title="Pembayaran" description="Tinjau jumlah dan metode pembayaran sebelum mencatat penjualan.">
-      {quote && <form onSubmit={(event) => { event.preventDefault(); void pay(); }}><div className="space-y-2">{quote.items.map((item) => <div key={item.productId} className="flex justify-between gap-3 text-sm"><span>{item.name} × {item.quantity}{Number(item.available) < Number(item.quantity) && <span className="block text-fox-danger">Stok tidak cukup</span>}</span><b>{money(item.lineTotal)}</b></div>)}<div className="border-t border-fox-border pt-3 text-sm"><p>Subtotal: {money(quote.subtotal)}</p><p>Diskon: {money(quote.discount)} · Pajak: {money(quote.tax)}</p></div><p className="text-xl font-bold">Total {money(quote.total)}</p></div>
-        <fieldset disabled={busy} className="my-5 space-y-4"><label className="block text-sm font-medium">Metode pembayaran<select className={`${selectClass} mt-2`} value={method} onChange={(event) => { setMethod(event.target.value); setConfirmed(false); }}><option value="cash">Tunai</option>{can('pos.edc.confirm') && <option value="edc">EDC eksternal · konfirmasi manual</option>}</select></label>{method === 'cash' ? <><label className="block text-sm font-medium">Uang diterima (Rp)<Input type="number" required min={quote.total} max="999999999999.99" step="0.01" value={tendered} onChange={(event) => setTendered(event.target.value)} className="mt-2"/></label><p className="text-sm">Kembalian perkiraan: {money(String(Math.max(0, Number(tendered) - Number(quote.total))))}</p></> : <><Notice>Proses {money(quote.total)} pada terminal EDC eksternal. Setelah terminal menyatakan berhasil, konfirmasikan secara manual di bawah ini.</Notice><label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)}/>Saya telah memeriksa terminal EDC dan mengonfirmasi pembayaran berhasil secara manual.</label></>}</fieldset>
-        <Button type="submit" disabled={busy || quote.items.some((item) => Number(item.available) < Number(item.quantity)) || (method === 'edc' ? !confirmed : !tendered || Number(tendered) < Number(quote.total))}>{busy ? 'Mencatat...' : 'Catat pembayaran'}</Button>
+      {quote && <form onSubmit={(event) => { event.preventDefault(); void pay(); }}><div className="space-y-2">{quote.items.map((item) => <div key={item.productId} className="flex justify-between gap-3 text-sm"><span>{item.name} × {item.quantity}{Number(item.available) < Number(item.quantity) && <span className="block text-fox-danger">Stok tidak cukup</span>}</span><b>{money(item.lineTotal)}</b></div>)}<div className="border-t border-fox-border pt-3 text-sm"><p>Subtotal: {money(quote.subtotal)}</p><p>Diskon: -{money(normalizeMoney(discountInput))} · Pajak: +{money(normalizeMoney(taxInput))}</p></div><p className="text-xl font-bold">Total {money(String(payTotal))}</p></div>
+        <div className="my-4 grid grid-cols-2 gap-3"><label className="block text-sm font-medium">Diskon (Rp)<Input type="number" min="0" step="0.01" max={quote.subtotal} value={discountInput} onChange={(e) => setDiscountInput(e.target.value)} className="mt-2"/></label><label className="block text-sm font-medium">Pajak (Rp)<Input type="number" min="0" step="0.01" value={taxInput} onChange={(e) => setTaxInput(e.target.value)} className="mt-2"/></label></div><fieldset disabled={busy} className="my-5 space-y-4"><label className="block text-sm font-medium">Metode pembayaran<select className={`${selectClass} mt-2`} value={method} onChange={(event) => { setMethod(event.target.value); setConfirmed(false); }}><option value="cash">Tunai</option>{can('pos.edc.confirm') && <option value="edc">EDC eksternal · konfirmasi manual</option>}</select></label>{method === 'cash' ? <><label className="block text-sm font-medium">Uang diterima (Rp)<Input type="number" required min={payTotal} max="999999999999.99" step="0.01" value={tendered} onChange={(event) => setTendered(event.target.value)} className="mt-2"/></label><p className="text-sm">Kembalian perkiraan: {money(String(Math.max(0, Number(tendered) - payTotal)))}</p></> : <><Notice>Proses {money(String(payTotal))} pada terminal EDC eksternal. Setelah terminal menyatakan berhasil, konfirmasikan secara manual di bawah ini.</Notice><label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)}/>Saya telah memeriksa terminal EDC dan mengonfirmasi pembayaran berhasil secara manual.</label></>}</fieldset>
+        <Button type="submit" disabled={busy || quote.items.some((item) => Number(item.available) < Number(item.quantity)) || (method === 'edc' ? !confirmed : !tendered || Number(tendered) < payTotal)}>{busy ? 'Mencatat...' : 'Catat pembayaran'}</Button>
       </form>}
     </Modal>
     <Modal open={holdOpen} onOpenChange={(open) => { if (!busy) setHoldOpen(open); }} title="Tahan keranjang" description="Stok belum dipesan. Harga akan diperiksa saat keranjang dilanjutkan."><form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void saveHold(); }}><label className="block text-sm font-medium">Nama keranjang<Input required maxLength={80} value={holdLabel} onChange={(event) => setHoldLabel(event.target.value)} className="mt-2"/></label><Button type="submit" disabled={busy}>{busy ? 'Menyimpan...' : 'Simpan hold'}</Button></form></Modal>

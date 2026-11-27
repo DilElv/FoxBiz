@@ -72,6 +72,21 @@ export class AuthService {
     if (token) await this.prisma.session.deleteMany({ where: { tokenHash: this.hash(token) } });
   }
 
+  async changePassword(userId: string, currentPassword: string, newPassword: string, keepToken?: string) {
+    if (Buffer.byteLength(newPassword, 'utf8') > 72) throw new BadRequestException('Password maksimum 72 byte.');
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, passwordHash: true, status: true } });
+    if (!user || user.status !== 'active') throw new UnauthorizedException('Akun tidak aktif.');
+    if (!(await verifyPassword(currentPassword, user.passwordHash))) throw new UnauthorizedException('Password saat ini tidak valid.');
+    const passwordHash = await hashPassword(newPassword);
+    const keepTokenHash = keepToken ? this.hash(keepToken) : null;
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: user.id }, data: { passwordHash } }),
+      // Revoke every other session; keep the caller's current session alive.
+      this.prisma.session.deleteMany({ where: { userId: user.id, ...(keepTokenHash ? { tokenHash: { not: keepTokenHash } } : {}) } }),
+    ]);
+    return { success: true };
+  }
+
   async outlets(user: AuthenticatedUser) {
     return this.prisma.outlet.findMany({ where: { tenantId: user.tenantId, status: 'active', ...(user.allOutlets ? {} : { id: { in: user.outletIds } }) }, select: { id: true, name: true, code: true } });
   }

@@ -4,7 +4,7 @@ import { Response } from 'express';
 import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { AuthenticatedRequest } from './auth.types';
-import { LoginDto, RegisterDto } from './auth.dto';
+import { ChangePasswordDto, LoginDto, RegisterDto } from './auth.dto';
 
 @Controller()
 export class AuthController {
@@ -29,6 +29,15 @@ export class AuthController {
   @Get('me')
   @UseGuards(AuthGuard)
   me(@Req() request: AuthenticatedRequest) { return { user: request.user, tenantId: request.user?.tenantId }; }
+
+  @Post('auth/password')
+  @UseGuards(AuthGuard)
+  async changePassword(@Body() body: ChangePasswordDto, @Req() request: AuthenticatedRequest) {
+    this.checkOrigin(request);
+    const token = request.headers.cookie?.split(';').map((item) => item.trim()).find((item) => item.startsWith('foxbiz_session='))?.slice(15) ?? request.headers.authorization?.slice(7);
+    await this.auth.changePassword(request.user!.id, body.currentPassword, body.newPassword, token);
+    return { success: true };
+  }
 
   @Post('auth/logout')
   @UseGuards(AuthGuard)

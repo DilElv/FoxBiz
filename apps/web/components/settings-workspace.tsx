@@ -12,9 +12,9 @@ export function SettingsWorkspace() { return <AppShell><Settings/></AppShell>; }
 function Settings() {
   const { can, user } = useSession();
   const tabs = [{ id: 'organization', label: 'Bisnis & outlet', permission: 'organization.read' }, { id: 'users', label: 'Pengguna', permission: 'users.read' }, { id: 'roles', label: 'Role & izin', permission: 'roles.read' }, { id: 'audit', label: 'Audit aktivitas', permission: 'audit.read' }].filter((tab) => can(tab.permission));
-  const [active, setActive] = useState(tabs[0]?.id ?? '');
-  if (!tabs.length) return <PermissionDenied/>;
-  return <><PageTitle title="Pengaturan" description="Kelola identitas bisnis, outlet, dan akses tim Anda."/><div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Bagian pengaturan">{tabs.map((tab) => <Button key={tab.id} variant={active === tab.id ? 'primary' : 'secondary'} onClick={() => setActive(tab.id)} aria-pressed={active === tab.id}>{tab.label}</Button>)}</div>{active !== 'organization' && !user.allOutlets ? <Notice>Akses pengaturan ini membutuhkan cakupan seluruh outlet.</Notice> : active === 'organization' ? <Organization/> : active === 'users' ? <Users/> : active === 'roles' ? <Roles/> : <Audit/>}</>;
+  const [active, setActive] = useState(tabs[0]?.id ?? 'account');
+  const tabButtons = <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Bagian pengaturan">{tabs.map((tab) => <Button key={tab.id} variant={active === tab.id ? 'primary' : 'secondary'} onClick={() => setActive(tab.id)} aria-pressed={active === tab.id}>{tab.label}</Button>)}<Button variant={active === 'account' ? 'primary' : 'secondary'} onClick={() => setActive('account')} aria-pressed={active === 'account'}>Akun saya</Button></div>;
+  return <><PageTitle title="Pengaturan" description="Kelola identitas bisnis, outlet, dan akses tim Anda."/>{tabButtons}{active === 'account' ? <ChangePassword/> : !tabs.length ? <PermissionDenied/> : active !== 'organization' && !user.allOutlets ? <Notice>Akses pengaturan ini membutuhkan cakupan seluruh outlet.</Notice> : active === 'organization' ? <Organization/> : active === 'users' ? <Users/> : active === 'roles' ? <Roles/> : <Audit/>}</>;
 }
 function Organization() {
   const { can, user, refreshOutlets } = useSession();
@@ -44,4 +44,36 @@ function Audit() {
   const [rows, setRows] = useState<Row[]>([]), [page, setPage] = useState(1), [total, setTotal] = useState(0), [error, setError] = useState('');
   useEffect(() => { api<{ items: Row[]; total: number }>(`audit-logs?page=${page}`).then((data) => { setRows(data.items); setTotal(data.total); }).catch((err) => setError(err.message)); }, [page]);
   return <Card className="p-4 sm:p-6"><h2 className="mb-4 text-lg font-semibold">Audit aktivitas</h2>{error && <Notice error>{error}</Notice>}<TableShell caption="Audit aktivitas bisnis" columns={['Waktu', 'Aktivitas', 'Objek', 'Pengguna']}>{rows.map((row) => <tr key={row.id}><td className="px-4 py-3">{new Date(text(row.createdAt)).toLocaleString('id-ID')}</td><td className="px-4 py-3">{text(row.action)}</td><td className="px-4 py-3">{text(row.entityType)}</td><td className="max-w-52 break-all px-4 py-3 text-xs">{text(row.actorUserId)}</td></tr>)}</TableShell>{!rows.length && !error && <Notice>Belum ada aktivitas tercatat.</Notice>}<Pager page={page} total={total} setPage={setPage}/></Card>;
+}
+
+
+function ChangePassword() {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setError(''); setSuccess('');
+    if (newPassword !== confirm) { setError('Konfirmasi password baru belum sama.'); return; }
+    if (new TextEncoder().encode(newPassword).length > 72) { setError('Password maksimum 72 byte.'); return; }
+    setBusy(true);
+    try {
+      await api('auth/password', { method: 'POST', body: { currentPassword, newPassword } });
+      setSuccess('Password berhasil diganti. Session lain sudah dicabut; Anda tetap masuk di perangkat ini.');
+      setCurrentPassword(''); setNewPassword(''); setConfirm('');
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <Card className="max-w-xl p-4 sm:p-6"><h2 className="mb-2 text-lg font-semibold">Akun saya</h2>
+    <p className="mb-4 text-sm text-fox-secondary">Ganti password akun Anda. Password baru minimal 12 karakter, maksimum 72 byte. Session lain akan dicabut.</p>
+    <form onSubmit={onSubmit} className="space-y-4">
+      {error && <Notice error>{error}</Notice>}{success && <Notice>{success}</Notice>}
+      <label className="block text-sm font-medium">Password saat ini<Input type="password" name="currentPassword" autoComplete="current-password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="mt-2"/></label>
+      <label className="block text-sm font-medium">Password baru<Input type="password" name="newPassword" autoComplete="new-password" required minLength={12} maxLength={72} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="mt-2"/></label>
+      <label className="block text-sm font-medium">Konfirmasi password baru<Input type="password" name="confirm" autoComplete="new-password" required minLength={12} maxLength={72} value={confirm} onChange={(e) => setConfirm(e.target.value)} className="mt-2"/></label>
+      <Button type="submit" disabled={busy}>{busy ? 'Menyimpan...' : 'Ganti password'}</Button>
+    </form></Card>;
 }

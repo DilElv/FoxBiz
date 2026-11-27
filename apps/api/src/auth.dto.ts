@@ -8,6 +8,11 @@ export class LoginDto {
   @IsString() @MinLength(8) @MaxLength(72) password!: string;
 }
 
+export class ChangePasswordDto {
+  @IsString() currentPassword!: string;
+  @IsString() @MinLength(12) @MaxLength(72) newPassword!: string;
+}
+
 export class RegisterDto {
   @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MinLength(2) @MaxLength(120) name!: string;
